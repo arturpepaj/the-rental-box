@@ -2296,23 +2296,27 @@ async function nycFetch(urls) {
   if (!mcp) throw Object.assign(new Error('Connectors are not available on this view. Open the page on claude.ai.'), { code: 'no_mcp' });
   const server = await nycServer();
   const out = {};
+  // The fetch service keeps copies of pages it has seen. Make each address new every minute so we always get today's city data.
+  const bucket = Math.floor(Date.now() / 60000) % 997 + 1;
+  const fresh = u => { try { const x = new URL(u); if (!/^data\.cityofnewyork\.us$/.test(x.hostname)) return u; const l = parseInt(x.searchParams.get('$limit') || '1000', 10) || 1000; x.searchParams.set('$limit', String(l + bucket)); return x.toString(); } catch (e) { return u; } };
   for (let i = 0; i < urls.length; i += 20) {
-    const part = urls.slice(i, i + 20);
-    const r = await mcp.callTool(server, 'web_fetch', { urls: part, full_content: true, objective: 'Return the raw JSON rows exactly as published', session_id: nyc.sid }, { cache: false });
+    const orig = urls.slice(i, i + 20); const part = orig.map(fresh);
+    const r = await mcp.callTool(server, 'web_fetch', { urls: part, full_content: true, allow_live_fetch: true, objective: 'Return the raw JSON rows exactly as published', session_id: nyc.sid }, { cache: false });
     let body = (r && (r.structuredContent || r.payload)) || null;
     if (!body || !body.results) body = nycParseJson(textOf(r)) || {};
     const results = Array.isArray(body.results) ? body.results : [];
     const errors = Array.isArray(body.errors) ? body.errors : [];
     part.forEach((u, j) => {
-      let hit = results.find(x => x && x.url === u);
+      let hit = results.find(x => x && (x.url === u || x.url === orig[j]));
       if (!hit && results.length === part.length) hit = results[j];
-      const er = errors.find(x => x && x.url === u);
+      const er = errors.find(x => x && (x.url === u || x.url === orig[j]));
       if (hit) {
         const v = nycParseJson(hit.full_content != null ? hit.full_content : (hit.excerpts || []).join(''));
-        if (Array.isArray(v)) out[u] = v;
-        else if (v && v.error) out[u] = { error: v.message || 'Query error' };
-        else out[u] = { error: 'Could not read the data' };
-      } else out[u] = { error: er ? ('Could not reach the city site (' + (er.error_type || 'error') + ')') : 'No data returned' };
+        const k = orig[j];
+        if (Array.isArray(v)) out[k] = v.slice(0, parseInt(new URL(k).searchParams.get('$limit') || '1000', 10) || 1000);
+        else if (v && v.error) out[k] = { error: v.message || 'Query error' };
+        else out[k] = { error: 'Could not read the data' };
+      } else out[orig[j]] = { error: er ? ('Could not reach the city site (' + (er.error_type || 'error') + ')') : 'No data returned' };
     });
   }
   return out;
